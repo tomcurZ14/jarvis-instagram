@@ -1,0 +1,67 @@
+name: Jarvis - publish
+
+on:
+  schedule:
+    # Every 15 minutes. GitHub may delay these by a few minutes under load.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Pretend to publish (no real posts)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jarvis-state
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_API_HOST: ${{ vars.IG_API_HOST || 'graph.instagram.com' }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION || 'v27.0' }}
+      IG_MEDIA_BASE_URL: ${{ vars.IG_MEDIA_BASE_URL }}
+      JARVIS_TZ: ${{ vars.JARVIS_TZ }}
+      JARVIS_DAILY_CAP: ${{ vars.JARVIS_DAILY_CAP }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_MODEL: ${{ vars.LLM_MODEL }}
+      JARVIS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Publish what is due
+        run: python -m jarvis.cli tick
+
+      - name: Save the queue
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain content/queue.json)" ]; then
+            echo "Queue unchanged."
+            exit 0
+          fi
+          git config user.name "jarvis"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add content/queue.json
+          git commit -m "jarvis: publish run $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

@@ -1,0 +1,98 @@
+name: Jarvis - command
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: jarvis-state
+  cancel-in-progress: false
+
+jobs:
+  command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Only the repository owner can drive Jarvis, and only in text that mentions him.
+    if: |
+      (github.event_name == 'issues'
+        && github.event.issue.user.login == github.repository_owner
+        && (contains(github.event.issue.title, 'arvis') || contains(github.event.issue.body, 'arvis')))
+      || (github.event_name == 'issue_comment'
+        && github.event.comment.user.login == github.repository_owner
+        && contains(github.event.comment.body, 'arvis'))
+
+    env:
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_API_HOST: ${{ vars.IG_API_HOST || 'graph.instagram.com' }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION || 'v27.0' }}
+      IG_MEDIA_BASE_URL: ${{ vars.IG_MEDIA_BASE_URL }}
+      JARVIS_TZ: ${{ vars.JARVIS_TZ }}
+      JARVIS_DAILY_CAP: ${{ vars.JARVIS_DAILY_CAP }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_MODEL: ${{ vars.LLM_MODEL }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Read the instruction
+        # The text arrives through env, never interpolated into the shell, so a
+        # body containing $(...) cannot run as a command.
+        env:
+          JARVIS_TITLE: ${{ github.event.issue.title }}
+          JARVIS_BODY: ${{ github.event.issue.body }}
+          JARVIS_COMMENT: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "issue_comment" ]; then
+            printf '%s' "$JARVIS_COMMENT" > .jarvis-text.txt
+          else
+            printf '%s\n%s\n' "$JARVIS_BODY" "$JARVIS_TITLE" > .jarvis-text.txt
+          fi
+
+      - name: Run it
+        id: jarvis
+        continue-on-error: true
+        run: python -m jarvis.cli command --text-file .jarvis-text.txt --reply-file .jarvis-reply.md
+
+      - name: Save the queue
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain content/queue.json)" ]; then
+            exit 0
+          fi
+          git config user.name "jarvis"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add content/queue.json
+          git commit -m "jarvis: queue update from #${ISSUE_NUMBER}"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Reply
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -s .jarvis-reply.md ]; then
+            echo "Something went wrong before I could answer — check the Actions log." > .jarvis-reply.md
+          fi
+          gh issue comment "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body-file .jarvis-reply.md
+          cat .jarvis-reply.md >> "$GITHUB_STEP_SUMMARY"

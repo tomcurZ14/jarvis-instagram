@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.jarvis-reply.md
+.jarvis-text.txt
+.DS_Store
